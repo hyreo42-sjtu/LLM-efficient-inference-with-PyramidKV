@@ -1,6 +1,8 @@
 # 语言模型高效推理实验：Baseline vs PyramidKV
 
-本项目用于完成语言模型高效推理个人部分实验，对比 `EleutherAI/pythia-70m` 在普通 Dense Attention KV cache 与 PyramidKV 风格动态 KV cache 压缩下的推理性能和困惑度。
+Author：黄悠然  524120910188
+
+这里是大作业“完成语言模型高效推理”中的个人部分实验，对比了 `EleutherAI/pythia-70m` 在普通 Dense Attention KV cache 与 PyramidKV 风格动态 KV cache 压缩下的推理性能和 PPL。
 
 ## 1. 实验内容
 
@@ -12,7 +14,7 @@
   - `baseline`：不压缩 KV cache
   - `pyramidkv`：prefill 后基于 attention importance 对每层 KV cache 做无训练动态压缩
 - 指标：
-  - PPL
+  - PPL：困惑度
   - TTFT：Time To First Token，秒
   - TPOT：Time Per Output Token，毫秒/token
   - Throughput：tokens/sec
@@ -56,7 +58,7 @@ python run_experiment.py --input_length 4096 --generate_length 256 --ppl_eval_to
 
 ## 4. PyramidKV 实现说明
 
-尝试安装并检查了 `kvpress`，其中确实包含 `PyramidKVPress`，但该库默认面向 Llama/Qwen/Mistral 等结构，hook 路径使用 `model.model.layers[*].self_attn`，不能直接作用于 `EleutherAI/pythia-70m` 的 GPT-NeoX 结构。因此脚本参考 `kvpress` 的 PyramidKV 思路，针对 GPT-NeoX 手动实现 layer-wise KV cache 压缩：
+我们尝试安装并检查了 `kvpress`，其中确实包含 `PyramidKVPress`，但该库默认面向 Llama/Qwen/Mistral 等结构，hook 路径使用 `model.model.layers[*].self_attn`，不能直接作用于 `EleutherAI/pythia-70m` 的 GPT-NeoX 结构。因此我参考了 `kvpress` 的 PyramidKV 思路，针对 GPT-NeoX 手动实现 layer-wise KV cache 压缩：
 
 1. 对完整输入执行一次 prefill，并设置 `output_attentions=True`。
 2. 对每一层 attention，取最后 `score_window` 个 query 对历史 token 的平均注意力作为 token importance。
@@ -78,9 +80,9 @@ python run_experiment.py --input_length 4096 --generate_length 256 --ppl_eval_to
 - KV Cache Memory：prefill 后、decode 前实际传入解码阶段的 KV cache 张量大小，能直接反映压缩比例。
 - FLOPs：估算 attention 相关 FLOPs，用于相对比较，不等同于完整模型总 FLOPs。
 
-## 6. 实验报告模板
+## 6. 实验结果
 
-本机实验环境下，输入长度为 2048，生成长度为 256，每个设置运行 3 次取平均值，结果如下。
+本机实验环境（RTX 4060 Laptop GPU）下，输入长度为 2048，生成长度为 256，每个设置运行 3 次取平均值，结果如下。
 
 | Dataset | Method | Budget | PPL | TTFT (s) | TPOT (ms/token) | Throughput (tok/s) | Peak Memory (MB) | KV Cache (MB) | Attention FLOPs (G) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -140,4 +142,3 @@ python run_experiment.py --input_length 4096 --generate_length 256 --ppl_eval_to
 - 首次运行会从 HuggingFace 下载模型和数据集，需要联网。
 - `pg-19` 在新版 `datasets` 中旧式脚本不可直接使用；脚本会自动 fallback 到官方文件列表并下载 validation 文本。
 - 如果 GPU 显存不足，可降低 `--input_length`、`--generate_length` 或 `--ppl_eval_tokens`。
-- 如果需要更严格的论文复现，可以将该脚本作为 baseline，再替换 PyramidKV 的层级预算和 token 选择策略。
