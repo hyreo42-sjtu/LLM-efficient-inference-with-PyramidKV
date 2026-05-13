@@ -27,6 +27,7 @@ class MethodConfig:
     budget_ratio: float = 1.0
     recent_size: int = 128
     score_window: int = 128
+    kernel_size: int = 5
 
 
 @dataclass
@@ -57,6 +58,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--recent_size", type=int, default=128)
     parser.add_argument("--score_window", type=int, default=128)
+    parser.add_argument("--kernel_size", type=int, default=5)
     parser.add_argument("--output_dir", type=str, default="results")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--dtype", type=str, default="auto", choices=["auto", "float16", "bfloat16", "float32"])
@@ -245,10 +247,19 @@ def layer_budgets(seq_len: int, num_layers: int, ratio: float) -> List[int]:
     return budgets
 
 
-def attention_importance(attn: torch.Tensor, seq_len: int, score_window: int) -> torch.Tensor:
+def attention_importance(attn: torch.Tensor, seq_len: int, score_window: int, kernel_size: int) -> torch.Tensor:
     attn = attn.detach().float()
-    q_start = max(0, seq_len - score_window)
-    scores = attn[:, :, q_start:seq_len, :seq_len].mean(dim=(0, 1, 2))
+    window = min(score_window, max(1, seq_len - 1))
+    history_len = seq_len - window
+    if history_len <= 0:
+        return torch.ones(seq_len, dtype=attn.dtype, device=attn.device)
+    scores = attn[..., -window:, :history_len].mean(dim=-2)
+    if kernel_size > 1:
+        scores = F.avg_pool1d(scores, kernel_size=kernel_size, padding=kernel_size // 2, stride=1)
+        scores = scores[..., :history_len]
+    max_score = scores.max().item()
+    scores = F.pad(scores, (0, window), value=max_score)
+    scores = scores.mean(dim=(0, 1))
     return scores
 
 
@@ -279,13 +290,14 @@ def compress_past_key_values(
     budget_ratio: float,
     recent_size: int,
     score_window: int,
+    kernel_size: int,
 ) -> PastKV:
     num_layers = len(past_key_values)
     seq_len = past_key_values[0][0].shape[-2]
     budgets = layer_budgets(seq_len, num_layers, budget_ratio)
     compressed = []
     for layer_idx, ((key, value), attn, budget) in enumerate(zip(past_key_values, attentions, budgets)):
-        scores = attention_importance(attn, seq_len, score_window)
+        scores = attention_importance(attn, seq_len, score_window, kernel_size)
         keep_idx = select_keep_indices(scores, seq_len, budget, recent_size, key.device)
         new_key = key.index_select(dim=-2, index=keep_idx)
         new_value = value.index_select(dim=-2, index=keep_idx)
@@ -311,6 +323,7 @@ def prefill(model, input_ids: torch.Tensor, method: MethodConfig):
             method.budget_ratio,
             method.recent_size,
             method.score_window,
+            method.kernel_size,
         )
         past = tuple_to_cache(compressed_tuple)
     return outputs.logits, past, kv_cache_memory_mb(past)
@@ -385,9 +398,9 @@ def estimate_attention_flops_g(model, input_len: int, generated_tokens: int, bud
 
 
 def method_list(args: argparse.Namespace) -> List[MethodConfig]:
-    methods = [MethodConfig(name="baseline", budget_ratio=1.0, recent_size=args.recent_size, score_window=args.score_window)]
+    methods = [MethodConfig(name="baseline", budget_ratio=1.0, recent_size=args.recent_size, score_window=args.score_window, kernel_size=args.kernel_size)]
     for ratio in args.budget_ratios:
-        methods.append(MethodConfig(name="pyramidkv", budget_ratio=ratio, recent_size=args.recent_size, score_window=args.score_window))
+        methods.append(MethodConfig(name="pyramidkv", budget_ratio=ratio, recent_size=args.recent_size, score_window=args.score_window, kernel_size=args.kernel_size))
     return methods
 
 
